@@ -1,4 +1,4 @@
-const CACHE = 'ae69-web-v4';
+const CACHE = 'ae69-web-v5';
 const PRECACHE = [
   './',
   './index.html',

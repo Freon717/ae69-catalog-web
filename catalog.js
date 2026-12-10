@@ -1,5 +1,5 @@
 const Catalog = (() => {
-  const APP_VERSION = 'web-1.1';
+  const APP_VERSION = 'web-1.2';
   const MANIFESTS = [
     'https://raw.githubusercontent.com/Freon717/ae69-catalog-data/main/catalog-manifest.json',
     'https://cdn.jsdelivr.net/gh/Freon717/ae69-catalog-data@main/catalog-manifest.json'
@@ -148,6 +148,34 @@ const Catalog = (() => {
     }
     checkUpdate(false);
   }
+  async function sha256Hex(buffer) {
+    if (!(window.crypto && window.crypto.subtle)) return '';
+    const digest = await window.crypto.subtle.digest('SHA-256', buffer);
+    return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+  }
+  // Файл каталога ставится, только если он тот, что описан в манифесте: тот же номер версии и, если манифест их даёт,
+  // тот же размер и SHA-256. Кэш CDN отдаёт и старый файл (на устройстве №28, манифест №29, пришёл №27) — такой файл
+  // пропускаем и пробуем следующий адрес; не подошёл ни один — остаётся прежняя база.
+  async function fetchVerified(urls, manifest) {
+    const want = Number(manifest.dataVersion || 0);
+    const sha = String(manifest.jsonSha256 || '').trim().toLowerCase();
+    const size = Number(manifest.jsonSize || 0);
+    const min = Number(manifest.minProductCount || 1000);
+    for (const url of urls) {
+      try {
+        const res = await fetch(url, { cache: 'no-store' });
+        if (!res.ok) continue;
+        const buffer = await res.arrayBuffer();
+        if (size && buffer.byteLength !== size) continue;
+        if (sha && (await sha256Hex(buffer)) !== sha) continue;
+        const payload = JSON.parse(new TextDecoder('utf-8').decode(buffer));
+        if (Number(payload.dataVersion || 0) !== want) continue;
+        if (!payload.products || payload.products.length < min) continue;
+        return payload;
+      } catch (e) { /* следующий адрес */ }
+    }
+    return null;
+  }
   async function checkUpdate(manual) {
     const notify = window.onCatalogUpdated;
     try {
@@ -155,13 +183,16 @@ const Catalog = (() => {
       const remote = Number(manifest.dataVersion || 0);
       if (remote && remote > dataVersion) {
         const jsonUrl = manifest.jsonUrl;
-        const payload = await fetchJson(jsonUrl ? [jsonUrl, ...JSON_URLS] : JSON_URLS);
-        if (payload && payload.products && payload.products.length >= 1000) {
+        const urls = jsonUrl ? [jsonUrl, ...JSON_URLS.filter(u => u !== jsonUrl)] : JSON_URLS;
+        const payload = await fetchVerified(urls, manifest);
+        if (payload && Number(payload.dataVersion) > dataVersion) {
           applyPayload(payload);
           await idbSet('catalog', payload);
           if (notify) notify({ status: 'updated', message: 'Каталог обновлён', dataVersion, productCount, updatedAt });
           return;
         }
+        if (manual && notify) notify({ status: 'error', message: `Обновление №${remote} не прошло проверку — оставлен каталог №${dataVersion}` });
+        return;
       }
       if (manual && notify) notify({ status: 'current', message: 'Каталог актуален', dataVersion, productCount, updatedAt });
     } catch (e) {
